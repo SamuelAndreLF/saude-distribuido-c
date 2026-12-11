@@ -337,9 +337,18 @@ resposta *consultar_estoque_1_svc(evento *e, struct svc_req *rq)
 static void tratar_federacao(char *linha)
 {
     char *f[5], detalhe[160];
-    int n = separar(linha, f, 5), tipo, qtd, mun;
+    int n, tipo, qtd, mun;
 
     pthread_mutex_lock(&trava);
+    /* Igual ao que o estado faz com os eventos dos municípios: recalcula o SHA-256
+       e só aceita se bater com o que veio no fim da mensagem. */
+    if (cfg.hash_federacao && !conferir_hash_da_linha(linha)) {
+        ocorrencia("HASH_INVALIDO_DA_FEDERACAO", 0, NULL, 0, 0,
+                   "mensagem da federação recusada: o hash SHA-256 não bate");
+        pthread_mutex_unlock(&trava);
+        return;
+    }
+    n = separar(linha, f, 5);
     if (n == 4 && !strcmp(f[0], "ENVIO") && (tipo = tipo_da_letra(f[1])) >= 0 && ler_int(f[2], 0, 100000000, &qtd) &&
         ler_int(f[3], 0, cfg.n_mun, &mun)) {
         if (mun == 0) {
@@ -366,6 +375,12 @@ static void tratar_federacao(char *linha)
     pthread_mutex_unlock(&trava);
 }
 
+/* Escreve no socket da federação, com o hash SHA-256 no fim (a não ser que o config desligue). */
+static int para_o_socket(int fd, const char *msg)
+{
+    return cfg.hash_federacao ? enviar_com_hash(fd, "%s", msg) : enviar_linha(fd, "%s", msg);
+}
+
 /* Manda a mensagem mais antiga da fila. Devolve 1 se mandou, 0 se a fila está vazia, -1 se a conexão caiu. */
 static int enviar_proxima(int fd)
 {
@@ -385,7 +400,7 @@ static int enviar_proxima(int fd)
     pthread_mutex_unlock(&trava);
     if (!id)
         return 0;
-    if (!enviar_linha(fd, "%s", msg))
+    if (!para_o_socket(fd, msg))
         return -1;
     pthread_mutex_lock(&trava);
     sql("DELETE FROM fila_federacao WHERE id=%lld", id); /* só sai da fila depois de enviada */
@@ -411,7 +426,8 @@ static void *thread_federacao(void *arg)
         }
         avisou = 0;
         printf("[estado %s] conectado à federação em %s:%d\n", SIGLA_UF[cfg.uf], cfg.ip_federacao, cfg.porta_federacao);
-        if (enviar_linha(fd, "OLA|%d|%d", cfg.uf, cfg.n_mun)) {
+        snprintf(linha, sizeof linha, "OLA|%d|%d", cfg.uf, cfg.n_mun);
+        if (para_o_socket(fd, linha)) {
             for (;;) {
                 while ((r = enviar_proxima(fd)) == 1)
                     ;

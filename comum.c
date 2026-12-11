@@ -275,6 +275,7 @@ int ler_config(const char *caminho, Config *cfg)
     cfg->uf = -1;
     cfg->pedido_inicial[0] = cfg->pedido_inicial[1] = 500;
     cfg->lote_reposicao = 10;
+    cfg->hash_federacao = 1;
     while (fgets(linha, sizeof linha, f)) {
         char *igual, *valor;
         aparar(linha);
@@ -292,6 +293,7 @@ int ler_config(const char *caminho, Config *cfg)
         else if (!strcmp(linha, "pedido_inicial_consulta")) cfg->pedido_inicial[0] = atoi(valor);
         else if (!strcmp(linha, "pedido_inicial_vacina")) cfg->pedido_inicial[1] = atoi(valor);
         else if (!strcmp(linha, "lote_reposicao")) cfg->lote_reposicao = atoi(valor);
+        else if (!strcmp(linha, "hash_federacao")) cfg->hash_federacao = atoi(valor) != 0;
         else if (!strcmp(linha, "pasta")) snprintf(cfg->pasta, sizeof cfg->pasta, "%s", valor);
         else if (!strcmp(linha, "municipio") && cfg->n_mun < MAX_MUN) {
             cfg->n_mun++;
@@ -403,5 +405,35 @@ int enviar_linha(int fd, const char *formato, ...)
             return 0;
         enviado += (int)r;
     }
+    return 1;
+}
+
+/* Estado <-> federação: a mensagem vai com o SHA-256 dela mesma no último campo.
+   Ex.: PEDIDO|8|5|V|10|<64 caracteres do hash de "PEDIDO|8|5|V|10"> */
+int enviar_com_hash(int fd, const char *formato, ...)
+{
+    char msg[MAX_LINHA - 70], hash[65];
+    va_list args;
+    int n;
+    va_start(args, formato);
+    n = vsnprintf(msg, sizeof msg, formato, args);
+    va_end(args);
+    if (n < 0 || n >= (int)sizeof msg)
+        return 0;
+    sha256_hex(msg, (size_t)n, hash);
+    return enviar_linha(fd, "%s|%s", msg, hash);
+}
+
+/* Quem recebe calcula o SHA-256 de novo e compara com o último campo.
+   Devolve 1 se bateu (e tira o hash da linha), 0 se a mensagem não é confiável. */
+int conferir_hash_da_linha(char *linha)
+{
+    char hash[65], *barra = strrchr(linha, '|');
+    if (!barra || strlen(barra + 1) != 64)
+        return 0;
+    sha256_hex(linha, (size_t)(barra - linha), hash);
+    if (strcmp(hash, barra + 1) != 0)
+        return 0;
+    *barra = 0;
     return 1;
 }

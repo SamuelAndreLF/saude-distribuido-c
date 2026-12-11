@@ -63,6 +63,10 @@ passo "10. Luziânia (5) gasta as 50 vacinas e tenta mais uma: falta, e o estado
 sleep 1
 printf '3\n0\n' | ./municipio 5
 
+passo "11. A federação manda um ENVIO de 999 vacinas com o hash SHA-256 errado: o estado recusa"
+kill -USR1 $FED
+sleep 1
+
 passo "Estoque e ocorrências no estado de Goiás, e estoque em Minas"
 echo 1 >&3; echo 2 >&3
 sleep 1
@@ -81,5 +85,6 @@ conferir saida_go.txt 3  50 49 "Anápolis: 49 vacinas (atendimento normal, não 
 conferir saida_go.txt 5  50 10 "Luziânia: gastou as 50 vacinas e recebeu 10 de reposição"
 conferir saida_go.txt 10 50 50 "Itaberaí: 50 consultas (atendeu a Ana e foi reposto)"
 conferir saida_mg.txt 3  50 49 "Minas, município 3: 49 vacinas (Bruno vacinou em Goiás)"
-grep -q "HASH_INVALIDO" dados_demo/saida_go.txt && echo "  [ok] hash errado virou ocorrência no estado" || { echo "  [ERRADO] hash"; erros=1; }
+grep -q "HASH_INVALIDO |" dados_demo/saida_go.txt && echo "  [ok] hash errado do município virou ocorrência no estado" || { echo "  [ERRADO] hash do município"; erros=1; }
+grep -q "HASH_INVALIDO_DA_FEDERACAO" dados_demo/saida_go.txt && echo "  [ok] hash errado da federação foi recusado (as 999 vacinas não entraram)" || { echo "  [ERRADO] hash da federação"; erros=1; }
 exit $erros

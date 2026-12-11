@@ -15,6 +15,13 @@
  *   DEBITO|municipio|tipo|quantidade           (para o estado de origem)
  * tipo: C = consulta, V = vacina.
  *
+ * Toda mensagem, nos dois sentidos, leva no fim mais um campo com o SHA-256 do
+ * resto da linha. Quem recebe calcula de novo e recusa se não bater.
+ * (hash_federacao = 0 no config desliga isso.)
+ *
+ * Para testar a recusa: kill -USR1 <pid> faz a federação mandar a todos os
+ * estados um ENVIO com o hash errado.
+ *
  * Uso: ./federacao_falsa [config.conf]
  */
 #include "comum.h"
@@ -32,6 +39,16 @@
 static struct pollfd p[MAX_CLIENTES + 1];
 static int uf_do_cliente[MAX_CLIENTES + 1];
 static int n = 1; /* p[0] é o socket que aceita conexões */
+static int com_hash = 1;
+static volatile sig_atomic_t testar_hash_errado;
+
+#define mandar(fd, ...) (com_hash ? enviar_com_hash(fd, __VA_ARGS__) : enviar_linha(fd, __VA_ARGS__))
+
+static void pediram_teste(int sinal)
+{
+    (void)sinal;
+    testar_hash_errado = 1;
+}
 
 /* débitos para estados que não estão conectados agora: ficam guardados até o estado aparecer */
 static char guardados[256][MAX_LINHA];
@@ -49,7 +66,14 @@ static int conexao_da_uf(int uf)
 static void tratar(int i, char *linha)
 {
     char *f[8], msg[MAX_LINHA];
-    int campos = separar(linha, f, 8), fd = p[i].fd, uf, mun, uf_o, mun_o, tipo, qtd, k, destino;
+    int campos, fd = p[i].fd, uf, mun, uf_o, mun_o, tipo, qtd, k, destino;
+
+    if (com_hash && !conferir_hash_da_linha(linha)) {
+        printf("[federação] mensagem recusada: o hash SHA-256 não bate\n");
+        mandar(fd, "ERRO|hash invalido");
+        return;
+    }
+    campos = separar(linha, f, 8);
 
     if (campos == 3 && !strcmp(f[0], "OLA") && ler_int(f[1], 0, N_UF - 1, &uf)) {
         uf_do_cliente[i] = uf;
@@ -59,7 +83,7 @@ static void tratar(int i, char *linha)
                 k++;
                 continue;
             }
-            enviar_linha(fd, "%s", guardados[k]);
+            mandar(fd, "%s", guardados[k]);
             n_guardados--;
             uf_do_guardado[k] = uf_do_guardado[n_guardados];
             memcpy(guardados[k], guardados[n_guardados], MAX_LINHA);
@@ -69,7 +93,7 @@ static void tratar(int i, char *linha)
                ler_int(f[4], 1, 100000000, &qtd)) {
         printf("[federação] %s pediu %d %s(s)%s: enviado\n", SIGLA_UF[uf], qtd, NOME_TIPO[tipo],
                mun ? " de reposição para um município" : " para o estado todo");
-        enviar_linha(fd, "ENVIO|%c|%d|%d", LETRA_TIPO[tipo], qtd, mun);
+        mandar(fd, "ENVIO|%c|%d|%d", LETRA_TIPO[tipo], qtd, mun);
     } else if (campos == 7 && !strcmp(f[0], "REMANEJA") && ler_int(f[1], 0, N_UF - 1, &uf) &&
                ler_int(f[2], 1, MAX_MUNICIPIO, &mun) && ler_int(f[3], 0, N_UF - 1, &uf_o) &&
                ler_int(f[4], 1, MAX_MUNICIPIO, &mun_o) && (tipo = tipo_da_letra(f[5])) >= 0 &&
@@ -77,18 +101,18 @@ static void tratar(int i, char *linha)
         printf("[federação] remanejamento: %s atendeu morador de %s (município %d), %d %s(s). "
                "%s recebe a reposição, %s recebe a menos\n",
                SIGLA_UF[uf], SIGLA_UF[uf_o], mun_o, qtd, NOME_TIPO[tipo], SIGLA_UF[uf], SIGLA_UF[uf_o]);
-        enviar_linha(fd, "ENVIO|%c|%d|%d", LETRA_TIPO[tipo], qtd, mun);
+        mandar(fd, "ENVIO|%c|%d|%d", LETRA_TIPO[tipo], qtd, mun);
         snprintf(msg, sizeof msg, "DEBITO|%d|%c|%d", mun_o, LETRA_TIPO[tipo], qtd);
         destino = conexao_da_uf(uf_o);
         if (destino >= 0)
-            enviar_linha(destino, "%s", msg);
+            mandar(destino, "%s", msg);
         else if (n_guardados < 256) {
             uf_do_guardado[n_guardados] = uf_o;
             snprintf(guardados[n_guardados++], MAX_LINHA, "%s", msg);
         }
     } else {
         printf("[federação] mensagem que não entendi: %s\n", f[0]);
-        enviar_linha(fd, "ERRO|mensagem desconhecida");
+        mandar(fd, "ERRO|mensagem desconhecida");
     }
 }
 
@@ -99,8 +123,10 @@ int main(int argc, char **argv)
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGUSR1, pediram_teste);
     if (!ler_config(argc > 1 ? argv[1] : "config.conf", &cfg))
         return 1;
+    com_hash = cfg.hash_federacao;
     p[0].fd = abrir_servidor(cfg.porta_federacao);
     p[0].events = POLLIN;
     if (p[0].fd < 0) {
@@ -109,8 +135,15 @@ int main(int argc, char **argv)
     }
     printf("[federação] FALSA, para teste, no ar na porta %d\n", cfg.porta_federacao);
     for (;;) {
-        if (poll(p, (nfds_t)n, -1) < 0)
+        if (poll(p, (nfds_t)n, -1) < 0) {
+            if (testar_hash_errado) { /* teste: um ENVIO com o hash trocado, que o estado tem que recusar */
+                testar_hash_errado = 0;
+                printf("[federação] TESTE: mandando ENVIO|V|999|0 com o hash errado\n");
+                for (i = 1; i < n; i++)
+                    enviar_linha(p[i].fd, "ENVIO|V|999|0|%064d", 0);
+            }
             continue;
+        }
         if (p[0].revents & POLLIN) {
             int fd = accept(p[0].fd, NULL, NULL);
             if (fd >= 0 && n <= MAX_CLIENTES) {

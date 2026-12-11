@@ -48,7 +48,7 @@ CPFs válidos para testar: 529.982.247-25, 111.444.777-35, 123.456.789-09, 390.5
 ## No dia da apresentação
 
 1. A VM tem que estar com a rede em modo bridge, senão o PC do professor não enxerga a gente.
-2. No `config.conf`, trocar `ip_federacao` (e `porta_federacao`) pelos do PC do professor.
+2. No `config.conf`, trocar `ip_federacao` (e `porta_federacao`) pelos do PC do professor. Se a federação dele não usar hash nas mensagens, colocar `hash_federacao = 0`.
 3. Se os municípios rodarem em outras máquinas, trocar `ip_estado` nelas pelo IP da máquina do estado.
 4. Não ligar a `federacao_falsa`.
 
@@ -73,6 +73,9 @@ Montado com `unsigned __int128` em `comum.c` (`id_montar`, `id_cpf`, `id_uf`, `i
 
 **3. Todo evento do município para o estado vai com hash SHA.**
 O município calcula o SHA-256 dos campos do evento (`hash_evento` em `comum.c`, usando OpenSSL) e manda junto. O estado recalcula em `conferir` (`estado.c`); se não bater, recusa e grava a ocorrência `HASH_INVALIDO`.
+
+**3b. As mensagens entre o estado e a federação também vão com hash SHA.**
+Nos dois sentidos, cada linha leva no último campo o SHA-256 do resto da linha (`enviar_com_hash` em `comum.c`). Quem recebe calcula de novo (`conferir_hash_da_linha`). No estado isso é feito em `tratar_federacao`: se não bater, a mensagem é recusada, o estoque não muda e fica gravada a ocorrência `HASH_INVALIDO_DA_FEDERACAO`. Dá para desligar com `hash_federacao = 0` no `config.conf`, caso a federação do professor não use hash.
 
 **4. Validação dos dados digitados no município.**
 CPF (11 dígitos e dígitos verificadores), código de estado (0 a 26), código de município, tipo, data (tem que existir e não pode ser futura) e quantidade (1 a 10). Em `municipio.c`, funções `perguntar_*`. O estado confere tudo de novo quando o evento chega.
@@ -113,6 +116,10 @@ A federação manda:
     ENVIO|tipo|quantidade|municipio                (municipio 0 = dividir entre todos)
     DEBITO|municipio|tipo|quantidade               (morador nosso foi atendido em outro estado)
 
+Toda linha, nos dois sentidos, leva mais um campo no fim: o SHA-256 (64 caracteres em hexadecimal) de tudo que vem antes dele. Exemplo:
+
+    PEDIDO|8|5|V|10|<sha256 de "PEDIDO|8|5|V|10">
+
 **Este formato fomos nós que definimos para testar. Tem que fechar com o professor.** Se o dele for diferente, muda só em `estado.c`: as funções `tratar_federacao`, `pedir_reposicao`, os `para_federacao(...)` e o `OLA` em `thread_federacao`.
 
 ## O que falta combinar com o professor
@@ -121,3 +128,4 @@ A federação manda:
 2. A numeração das UFs. Usamos 0 a 26 em ordem alfabética do nome do estado; a turma inteira tem que usar a mesma.
 3. Quanto cada estado pede no começo (usamos 500 de cada) e o tamanho do lote de reposição (10).
 4. Se o hash é o SHA-256 só dos dados do evento, como fizemos.
+5. Se a federação dele manda e confere hash nas mensagens. Se não, colocar `hash_federacao = 0` no `config.conf`.

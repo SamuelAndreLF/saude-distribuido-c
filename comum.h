@@ -38,6 +38,7 @@ typedef struct {
     int porta_estado;
     int pedido_inicial[N_TIPOS]; /* quanto o estado pede à federação quando começa */
     int lote_reposicao;          /* quanto pede quando acaba em um município */
+    int hash_federacao;          /* 1 = as mensagens com a federação levam e conferem o SHA-256 */
     int n_mun;
     char mun[MAX_MUN + 1][64];   /* nomes, começando no 1 */
     char pasta[128];
@@ -84,5 +85,7 @@ int abrir_servidor(int porta);
 int conectar(const char *host, int porta);
 int ler_linha(int fd, char *buf, size_t n);
 int enviar_linha(int fd, const char *formato, ...);
+int enviar_com_hash(int fd, const char *formato, ...);
+int conferir_hash_da_linha(char *linha);
 
 #endif
